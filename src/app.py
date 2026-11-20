@@ -1557,7 +1557,11 @@ with tab_new_launch:
     if launch_source.empty:
         st.info("No developer-sales records are available for this segment.")
     else:
-        launch_keys = ["project", "street", "district"]
+        # Include developer and market segment in the identity key to
+        # reduce accidental merging of similarly named projects.
+        launch_keys = [
+            "project", "street", "district", "developer", "market_segment"
+        ]
 
         # Aggregate to one row per project-month. Cumulative fields use max,
         # not sum, because they are month-end snapshots.
