@@ -1473,9 +1473,10 @@ with tab_developer:
             )
             st.plotly_chart(fig_project_sales, use_container_width=True)
 
-            project_price_data = project_monthly.dropna(
-                subset=["median_psf"]
-            )
+            project_price_data = project_monthly[
+                project_monthly["median_psf"].notna()
+                & (project_monthly["median_psf"] > 0)
+            ]
 
             if not project_price_data.empty:
                 fig_project_psf = px.line(
@@ -2105,7 +2106,10 @@ with tab_new_launch:
                     price_history = price_history[price_history[key].isna()]
                 else:
                     price_history = price_history[price_history[key] == value]
-            price_history = price_history.sort_values("month").dropna(subset=["median_psf"])
+            price_history = price_history[
+                price_history["median_psf"].notna()
+                & (price_history["median_psf"] > 0)
+            ].sort_values("month")
 
             if not price_history.empty:
                 first_valid_psf = price_history.iloc[0]["median_psf"]
