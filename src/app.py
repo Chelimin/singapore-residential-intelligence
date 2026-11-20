@@ -1579,19 +1579,26 @@ with tab_new_launch:
             .sort_values(launch_keys + ["month"])
         )
 
-        # Derive stock from cumulative launches less cumulative sales.
-        # Prefer the supplied launched-unsold field when available, but
-        # fall back to the arithmetic difference if it is missing.
-        calculated_unsold = (
+        # Recalculate launched-unsold stock from cumulative snapshots.
+        # The source file may encode missing reported values as zero, so
+        # relying on notna() would incorrectly preserve those zeros.
+        monthly_project["calculated_unsold"] = (
             monthly_project["launched_to_date"]
             - monthly_project["sold_to_date"]
-        ).clip(lower=0)
+        )
+        monthly_project["unsold_data_discrepancy"] = (
+            monthly_project["launched_unsold_units"]
+            != monthly_project["calculated_unsold"]
+        )
+        monthly_project["sold_exceeds_launched"] = (
+            monthly_project["sold_to_date"] > monthly_project["launched_to_date"]
+        )
+        monthly_project["launched_exceeds_project_size"] = (
+            monthly_project["launched_to_date"] > monthly_project["total_project_units"]
+        )
         monthly_project["remaining_launched_stock"] = (
-            monthly_project["launched_unsold_units"].where(
-                monthly_project["launched_unsold_units"].notna(),
-                calculated_unsold,
-            )
-        ).clip(lower=0)
+            monthly_project["calculated_unsold"].clip(lower=0)
+        )
 
         # First month in which a project recorded launched units.
         first_launch = (
@@ -1610,6 +1617,21 @@ with tab_new_launch:
             .merge(first_launch, on=launch_keys, how="left")
         )
 
+        # Compare every project's last update with the latest month in the
+        # dataset. This avoids treating old project snapshots as current.
+        latest_dataset_month = monthly_project["month"].max()
+        latest_snapshot["snapshot_age_months"] = (
+            (latest_dataset_month.dt.year - latest_snapshot["month"].dt.year) * 12
+            + latest_dataset_month.dt.month
+            - latest_snapshot["month"].dt.month
+        )
+        latest_snapshot["is_current_snapshot"] = (
+            latest_snapshot["snapshot_age_months"] <= 2
+        )
+        latest_snapshot["reporting_status"] = latest_snapshot[
+            "is_current_snapshot"
+        ].map({True: "Current (within 2 months)", False: "Stale (>2 months)"})
+
         # Keep only projects with launched units. A project with zero launched
         # units cannot have a meaningful take-up rate.
         latest_snapshot = latest_snapshot[
@@ -1623,8 +1645,8 @@ with tab_new_launch:
                 latest_snapshot["sold_to_date"]
                 / latest_snapshot["launched_to_date"]
             ) * 100
-            latest_snapshot["take_up_rate_pct"] = (
-                latest_snapshot["take_up_rate_pct"].clip(0, 100)
+            latest_snapshot["take_up_anomaly"] = (
+                latest_snapshot["sold_to_date"] > latest_snapshot["launched_to_date"]
             )
             latest_snapshot["sales_since_launch_months"] = (
                 (latest_snapshot["month"].dt.year - latest_snapshot["first_launch_month"].dt.year) * 12
@@ -1637,10 +1659,20 @@ with tab_new_launch:
                 / latest_snapshot["sales_since_launch_months"].replace(0, pd.NA)
             )
 
-            # Latest snapshot KPIs: do not sum monthly cumulative values.
-            total_launched_stock = latest_snapshot["launched_to_date"].sum()
-            total_sold_stock = latest_snapshot["sold_to_date"].sum()
-            total_remaining_stock = latest_snapshot["remaining_launched_stock"].sum()
+            # Portfolio KPIs use only project snapshots within two months
+            # of the dataset's latest reporting month. Stale projects remain
+            # visible in the project table but are excluded from current totals.
+            current_snapshot = latest_snapshot[
+                latest_snapshot["is_current_snapshot"]
+                & (~latest_snapshot["take_up_anomaly"])
+            ].copy()
+            stale_snapshot = latest_snapshot[
+                ~latest_snapshot["is_current_snapshot"]
+            ].copy()
+
+            total_launched_stock = current_snapshot["launched_to_date"].sum()
+            total_sold_stock = current_snapshot["sold_to_date"].sum()
+            total_remaining_stock = current_snapshot["remaining_launched_stock"].sum()
             weighted_take_up = (
                 total_sold_stock / total_launched_stock * 100
                 if total_launched_stock > 0 else 0
@@ -1648,15 +1680,56 @@ with tab_new_launch:
             latest_data_month = latest_snapshot["month"].max()
 
             st.caption(
-                f"Latest available project snapshots: {latest_data_month:%b %Y}. "
-                "Take-up is cumulative units sold divided by cumulative units launched."
+                f"Latest dataset month: {latest_dataset_month:%b %Y}. "
+                f"Portfolio totals include {len(current_snapshot):,} current project snapshots "
+                f"and exclude {len(stale_snapshot):,} stale snapshots and projects with "
+                "sold units exceeding launched units."
             )
 
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Cumulative units launched", f"{total_launched_stock:,.0f}")
-            k2.metric("Cumulative units sold", f"{total_sold_stock:,.0f}")
-            k3.metric("Weighted take-up rate", f"{weighted_take_up:.1f}%")
-            k4.metric("Remaining launched stock", f"{total_remaining_stock:,.0f}")
+            k1, k2, k3, k4, k5 = st.columns(5)
+            k1.metric("Current launched units", f"{total_launched_stock:,.0f}")
+            k2.metric("Current sold units", f"{total_sold_stock:,.0f}")
+            k3.metric("Weighted take-up", f"{weighted_take_up:.1f}%")
+            k4.metric("Current launched-unsold", f"{total_remaining_stock:,.0f}")
+            k5.metric("Stale project snapshots", f"{len(stale_snapshot):,}")
+
+            with st.expander("Review stale snapshots and data-quality exceptions"):
+                stale_columns = [
+                    "project", "street", "district", "month",
+                    "snapshot_age_months", "launched_to_date",
+                    "sold_to_date", "remaining_launched_stock",
+                ]
+                if not stale_snapshot.empty:
+                    st.markdown("**Stale project snapshots**")
+                    st.dataframe(
+                        stale_snapshot[stale_columns].sort_values(
+                            "snapshot_age_months", ascending=False
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                quality_issues = latest_snapshot[
+                    latest_snapshot["take_up_anomaly"]
+                    | latest_snapshot["unsold_data_discrepancy"]
+                    | latest_snapshot["launched_exceeds_project_size"]
+                ].copy()
+                if not quality_issues.empty:
+                    st.markdown("**Project-level data-quality exceptions**")
+                    st.dataframe(
+                        quality_issues[
+                            [
+                                "project", "street", "district", "month",
+                                "launched_to_date", "sold_to_date",
+                                "launched_unsold_units", "calculated_unsold",
+                                "sold_exceeds_launched",
+                                "launched_exceeds_project_size",
+                            ]
+                        ],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                if stale_snapshot.empty and quality_issues.empty:
+                    st.success("No stale snapshots or flagged data-quality exceptions.");
 
             st.divider()
             st.subheader("Project Take-up Rate")
@@ -1672,8 +1745,9 @@ with tab_new_launch:
                 step=1,
                 key="launch_min_units",
             )
-            ranked_projects = latest_snapshot[
-                latest_snapshot["launched_to_date"] >= min_launched
+            ranked_projects = current_snapshot[
+                (current_snapshot["launched_to_date"] >= min_launched)
+                & (~current_snapshot["take_up_anomaly"])
             ].copy()
 
             if not ranked_projects.empty:
@@ -1712,13 +1786,44 @@ with tab_new_launch:
             st.divider()
             st.subheader("Sales Velocity")
             # Calculate rolling three-month sales on continuous monthly history.
-            velocity_data = monthly_project.copy()
+            # Reindex each project to a continuous monthly calendar so a
+            # month with no reported sales is treated as zero, not skipped.
+            velocity_frames = []
+            for _, project_history in monthly_project.groupby(
+                launch_keys, dropna=False, sort=False
+            ):
+                project_history = project_history.sort_values("month").copy()
+                project_history = project_history.set_index("month")
+                full_months = pd.date_range(
+                    project_history.index.min(),
+                    project_history.index.max(),
+                    freq="MS",
+                )
+                project_history = project_history.reindex(full_months)
+                project_history.index.name = "month"
+                for key in launch_keys:
+                    project_history[key] = project_history[key].ffill().bfill()
+                for column in ["launched_in_month", "sold_in_month"]:
+                    project_history[column] = project_history[column].fillna(0)
+                for column in [
+                    "launched_to_date", "sold_to_date",
+                    "launched_unsold_units", "total_project_units",
+                    "remaining_launched_stock",
+                ]:
+                    project_history[column] = project_history[column].ffill()
+                project_history["median_psf"] = project_history["median_psf"].replace(
+                    0, pd.NA
+                )
+                project_history["sales_velocity_3m"] = (
+                    project_history["sold_in_month"].rolling(
+                        3, min_periods=3
+                    ).mean()
+                )
+                velocity_frames.append(project_history.reset_index())
+
+            velocity_data = pd.concat(velocity_frames, ignore_index=True)
             velocity_data["month_period"] = velocity_data["month"].dt.to_period("M")
             velocity_data = velocity_data.sort_values(launch_keys + ["month_period"])
-            velocity_data["sales_velocity_3m"] = (
-                velocity_data.groupby(launch_keys, dropna=False)["sold_in_month"]
-                .transform(lambda values: values.rolling(3, min_periods=1).mean())
-            )
 
             if selected_period == "Last 10 quarters":
                 velocity_quarters = sorted(velocity_data["month"].dt.to_period("Q").unique())[-10:]
@@ -1788,6 +1893,170 @@ with tab_new_launch:
             )
             fig_stock.update_layout(height=600)
             st.plotly_chart(fig_stock, use_container_width=True)
+
+            st.divider()
+            st.subheader("Project Risk Screening")
+            st.caption(
+                "Screening indicators only. Thresholds are adjustable and do not "
+                "establish financial distress, developer default or purchaser risk."
+            )
+
+            r1, r2, r3, r4 = st.columns(4)
+            weak_takeup_threshold = r1.number_input(
+                "Weak take-up threshold (%)", min_value=1.0,
+                max_value=90.0, value=30.0, step=5.0,
+                key="risk_weak_takeup",
+            )
+            high_unsold_threshold = r2.number_input(
+                "High unsold stock (units)", min_value=1,
+                max_value=2000, value=100, step=10,
+                key="risk_high_unsold",
+            )
+            overhang_threshold = r3.number_input(
+                "Inventory overhang (months)", min_value=1.0,
+                max_value=60.0, value=24.0, step=1.0,
+                key="risk_overhang",
+            )
+            psf_move_threshold = r4.number_input(
+                "Unusual PSF movement (%)", min_value=1.0,
+                max_value=50.0, value=10.0, step=1.0,
+                key="risk_psf_move",
+            )
+
+            velocity_latest = (
+                velocity_data.sort_values("month")
+                .groupby(launch_keys, dropna=False, as_index=False)
+                .tail(1)[launch_keys + ["sales_velocity_3m"]]
+            )
+            risk = current_snapshot.merge(
+                velocity_latest, on=launch_keys, how="left"
+            )
+            risk["inventory_overhang_months"] = (
+                risk["remaining_launched_stock"]
+                / risk["sales_velocity_3m"].where(
+                    risk["sales_velocity_3m"] > 0
+                )
+            )
+
+            risk["risk_reasons"] = ""
+            risk.loc[
+                risk["take_up_rate_pct"] < weak_takeup_threshold,
+                "risk_reasons",
+            ] += "Weak absorption; "
+            risk.loc[
+                risk["remaining_launched_stock"] >= high_unsold_threshold,
+                "risk_reasons",
+            ] += "High unsold stock; "
+            risk.loc[
+                risk["inventory_overhang_months"] >= overhang_threshold,
+                "risk_reasons",
+            ] += "High inventory overhang; "
+
+            # Compare the latest valid monthly median PSF with the preceding
+            # available observation; require positive values for both.
+            psf_history = monthly_project[
+                monthly_project["median_psf"].notna()
+                & (monthly_project["median_psf"] > 0)
+            ].sort_values("month")
+            psf_latest_rows = (
+                psf_history.groupby(launch_keys, dropna=False, as_index=False)
+                .tail(2)
+            )
+            psf_changes = []
+            for _, hist in psf_latest_rows.groupby(
+                launch_keys, dropna=False, sort=False
+            ):
+                if len(hist) == 2:
+                    prev_psf = hist.iloc[0]["median_psf"]
+                    last_psf = hist.iloc[1]["median_psf"]
+                    change = (last_psf / prev_psf - 1) * 100 if prev_psf > 0 else pd.NA
+                    row = {key: hist.iloc[-1][key] for key in launch_keys}
+                    row["monthly_psf_change_pct"] = change
+                    psf_changes.append(row)
+            if psf_changes:
+                risk = risk.merge(
+                    pd.DataFrame(psf_changes), on=launch_keys, how="left"
+                )
+            else:
+                risk["monthly_psf_change_pct"] = pd.NA
+
+            risk.loc[
+                risk["monthly_psf_change_pct"].abs() >= psf_move_threshold,
+                "risk_reasons",
+            ] += "Unusual monthly PSF movement; "
+
+            risk["risk_reasons"] = risk["risk_reasons"].str.strip().str.rstrip(";")
+            risk_watchlist = risk[risk["risk_reasons"] != ""].copy()
+            risk_watchlist = risk_watchlist.sort_values(
+                ["remaining_launched_stock", "take_up_rate_pct"],
+                ascending=[False, True],
+            )
+
+            q1, q2, q3 = st.columns(3)
+            q1.metric(
+                "Projects with weak take-up",
+                f"{(risk['take_up_rate_pct'] < weak_takeup_threshold).sum():,}",
+            )
+            q2.metric(
+                "Projects with high unsold stock",
+                f"{(risk['remaining_launched_stock'] >= high_unsold_threshold).sum():,}",
+            )
+            q3.metric(
+                "Projects flagged for review",
+                f"{len(risk_watchlist):,}",
+            )
+
+            risk_columns = [
+                "project", "street", "district", "month",
+                "launched_to_date", "sold_to_date",
+                "remaining_launched_stock", "take_up_rate_pct",
+                "sales_velocity_3m", "inventory_overhang_months",
+                "monthly_psf_change_pct", "risk_reasons",
+            ]
+            if not risk_watchlist.empty:
+                st.dataframe(
+                    risk_watchlist[risk_columns].rename(
+                        columns={
+                            "project": "Project",
+                            "street": "Street",
+                            "district": "District",
+                            "month": "Snapshot month",
+                            "launched_to_date": "Launched units",
+                            "sold_to_date": "Sold units",
+                            "remaining_launched_stock": "Unsold launched units",
+                            "take_up_rate_pct": "Take-up (%)",
+                            "sales_velocity_3m": "3M avg sales/month",
+                            "inventory_overhang_months": "Overhang (months)",
+                            "monthly_psf_change_pct": "Latest monthly PSF change (%)",
+                            "risk_reasons": "Screening reasons",
+                        }
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.download_button(
+                    "Download project risk watchlist",
+                    data=risk_watchlist[risk_columns].to_csv(
+                        index=False
+                    ).encode("utf-8"),
+                    file_name="project_risk_watchlist.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.info("No current project snapshots meet the selected screening thresholds.")
+
+            with st.expander("Risk-monitoring methodology"):
+                st.markdown(
+                    """
+                    - Only project snapshots updated within two months of the latest dataset month are included.
+                    - Weak absorption is flagged when cumulative take-up is below the selected threshold.
+                    - High unsold stock is based on launched units less cumulative sold units.
+                    - Inventory overhang is unsold launched units divided by the three-calendar-month average of monthly sales.
+                    - Unusual PSF movement compares the latest two available positive monthly median PSF observations. It is descriptive and may reflect unit mix or small samples.
+                    - Projects with sold units exceeding launched units are excluded from current portfolio risk calculations and shown in data-quality exceptions.
+                    - Threshold breaches are prompts for further review, not findings of developer distress.
+                    """
+                )
 
             st.divider()
             st.subheader("Pricing Performance")
