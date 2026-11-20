@@ -1625,8 +1625,8 @@ with tab_new_launch:
         # dataset. This avoids treating old project snapshots as current.
         latest_dataset_month = monthly_project["month"].max()
         latest_snapshot["snapshot_age_months"] = (
-            (latest_dataset_month.dt.year - latest_snapshot["month"].dt.year) * 12
-            + latest_dataset_month.dt.month
+            (latest_dataset_month.year - latest_snapshot["month"].dt.year) * 12
+            + latest_dataset_month.month
             - latest_snapshot["month"].dt.month
         )
         latest_snapshot["is_current_snapshot"] = (
