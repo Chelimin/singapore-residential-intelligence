@@ -1956,36 +1956,64 @@ with tab_new_launch:
                 "risk_reasons",
             ] += "High inventory overhang; "
 
-            # Compare the latest valid monthly median PSF with the preceding
-            # available observation; require positive values for both.
+            # Show the latest and preceding monthly median PSF observations.
+            # A percentage movement is calculated only when the observations
+            # are from consecutive calendar months. This avoids labelling a
+            # multi-month gap as a one-month price movement.
             psf_history = monthly_project[
                 monthly_project["median_psf"].notna()
                 & (monthly_project["median_psf"] > 0)
-            ].sort_values("month")
+            ].sort_values(launch_keys + ["month"])
             psf_latest_rows = (
-                psf_history.groupby(launch_keys, dropna=False, as_index=False)
+                psf_history.groupby(launch_keys, dropna=False, sort=False)
                 .tail(2)
             )
             psf_changes = []
             for _, hist in psf_latest_rows.groupby(
                 launch_keys, dropna=False, sort=False
             ):
-                if len(hist) == 2:
-                    prev_psf = hist.iloc[0]["median_psf"]
-                    last_psf = hist.iloc[1]["median_psf"]
-                    change = (last_psf / prev_psf - 1) * 100 if prev_psf > 0 else pd.NA
-                    row = {key: hist.iloc[-1][key] for key in launch_keys}
-                    row["monthly_psf_change_pct"] = change
+                hist = hist.sort_values("month")
+                if len(hist) >= 1:
+                    last_row = hist.iloc[-1]
+                    row = {key: last_row[key] for key in launch_keys}
+                    row["latest_psf_month"] = last_row["month"]
+                    row["latest_median_psf"] = last_row["median_psf"]
+                    row["previous_psf_month"] = pd.NaT
+                    row["previous_median_psf"] = pd.NA
+                    row["monthly_psf_change_pct"] = pd.NA
+
+                    if len(hist) >= 2:
+                        prev_row = hist.iloc[-2]
+                        row["previous_psf_month"] = prev_row["month"]
+                        row["previous_median_psf"] = prev_row["median_psf"]
+                        month_gap = (
+                            (last_row["month"].year - prev_row["month"].year) * 12
+                            + last_row["month"].month - prev_row["month"].month
+                        )
+                        if month_gap == 1 and prev_row["median_psf"] > 0:
+                            row["monthly_psf_change_pct"] = (
+                                last_row["median_psf"] / prev_row["median_psf"] - 1
+                            ) * 100
                     psf_changes.append(row)
+
+            psf_columns = [
+                "latest_psf_month", "latest_median_psf",
+                "previous_psf_month", "previous_median_psf",
+                "monthly_psf_change_pct",
+            ]
             if psf_changes:
                 risk = risk.merge(
                     pd.DataFrame(psf_changes), on=launch_keys, how="left"
                 )
             else:
-                risk["monthly_psf_change_pct"] = pd.NA
+                for column in psf_columns:
+                    risk[column] = pd.NA
 
+            unusual_psf_move = (
+                risk["monthly_psf_change_pct"].abs() >= psf_move_threshold
+            ).fillna(False)
             risk.loc[
-                risk["monthly_psf_change_pct"].abs() >= psf_move_threshold,
+                unusual_psf_move,
                 "risk_reasons",
             ] += "Unusual monthly PSF movement; "
 
@@ -2015,6 +2043,8 @@ with tab_new_launch:
                 "launched_to_date", "sold_to_date",
                 "remaining_launched_stock", "take_up_rate_pct",
                 "sales_velocity_3m", "inventory_overhang_months",
+                "latest_psf_month", "latest_median_psf",
+                "previous_psf_month", "previous_median_psf",
                 "monthly_psf_change_pct", "risk_reasons",
             ]
             if not risk_watchlist.empty:
@@ -2031,7 +2061,11 @@ with tab_new_launch:
                             "take_up_rate_pct": "Take-up (%)",
                             "sales_velocity_3m": "3M avg sales/month",
                             "inventory_overhang_months": "Overhang (months)",
-                            "monthly_psf_change_pct": "Latest monthly PSF change (%)",
+                            "latest_psf_month": "Latest PSF month",
+                            "latest_median_psf": "Latest median PSF (S$/sqft)",
+                            "previous_psf_month": "Previous PSF month",
+                            "previous_median_psf": "Previous median PSF (S$/sqft)",
+                            "monthly_psf_change_pct": "1-month PSF change (%)",
                             "risk_reasons": "Screening reasons",
                         }
                     ),
