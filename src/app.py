@@ -782,7 +782,7 @@ with tab_projects:
         top_active = project_summary.sort_values(
             ["units_sold", "transaction_records"],
             ascending=False,
-        ).head(15)
+        ).head(10)
 
         fig_active = px.bar(
             top_active.sort_values("units_sold"),
@@ -794,7 +794,7 @@ with tab_projects:
                 "median_psf",
                 "latest_transaction",
             ],
-            title="Top 15 projects by units transacted",
+            title="Top 10 projects by units transacted",
         )
         fig_active.update_layout(
             xaxis_title="Units transacted",
@@ -815,7 +815,7 @@ with tab_projects:
 
         top_psf = eligible_projects.sort_values(
             "median_psf", ascending=False
-        ).head(15)
+        ).head(10)
 
         if not top_psf.empty:
             fig_top_psf = px.bar(
@@ -824,7 +824,7 @@ with tab_projects:
                 y="project",
                 orientation="h",
                 hover_data=["transaction_records", "units_sold"],
-                title="Top 15 projects by median transaction PSF",
+                title="Top 10 projects by median transaction PSF",
             )
             fig_top_psf.update_layout(
                 xaxis_title="Median PSF (S$)",
@@ -1070,9 +1070,9 @@ with tab_developer:
             how="left",
         )
 
-        st.markdown("**Top 15 projects by developer sales**")
+        st.markdown("**Top 10 projects by developer sales**")
         st.dataframe(
-            project_sales.head(15).reset_index(drop=True),
+            project_sales.head(10).reset_index(drop=True),
             use_container_width=True,
             hide_index=True,
         )
@@ -1404,14 +1404,14 @@ with tab_new_launch:
             if not ranked_projects.empty:
                 takeup_top = ranked_projects.sort_values(
                     "take_up_rate_pct", ascending=False
-                ).head(15)
+                ).head(10)
                 fig_takeup = px.bar(
                     takeup_top.sort_values("take_up_rate_pct"),
                     x="take_up_rate_pct",
                     y="project",
                     orientation="h",
                     hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="Top 15 projects by take-up rate",
+                    title="Top 10 projects by take-up rate",
                     labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
                 )
                 fig_takeup.update_layout(xaxis_range=[0, 100], height=600)
@@ -1419,14 +1419,14 @@ with tab_new_launch:
 
                 low_takeup = ranked_projects.sort_values(
                     "take_up_rate_pct", ascending=True
-                ).head(15)
+                ).head(10)
                 fig_low_takeup = px.bar(
                     low_takeup.sort_values("take_up_rate_pct", ascending=False),
                     x="take_up_rate_pct",
                     y="project",
                     orientation="h",
                     hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="15 projects with the lowest take-up rates",
+                    title="10 projects with the lowest take-up rates",
                     labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
                 )
                 fig_low_takeup.update_layout(xaxis_range=[0, 100], height=600)
@@ -1438,14 +1438,14 @@ with tab_new_launch:
             st.subheader("Remaining Launched Stock")
             stock_chart_data = ranked_projects.sort_values(
                 "remaining_launched_stock", ascending=False
-            ).head(15)
+            ).head(10)
             fig_stock = px.bar(
                 stock_chart_data.sort_values("remaining_launched_stock"),
                 x="remaining_launched_stock",
                 y="project",
                 orientation="h",
                 hover_data=["launched_to_date", "sold_to_date", "take_up_rate_pct"],
-                title="Top 15 projects by remaining launched stock",
+                title="Top 10 projects by remaining launched stock",
                 labels={"remaining_launched_stock": "Remaining launched units", "project": "Project"},
             )
             fig_stock.update_layout(height=600)
