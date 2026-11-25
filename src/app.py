@@ -1034,27 +1034,6 @@ with tab_developer:
         )
         st.plotly_chart(fig_launch_sales, use_container_width=True)
 
-        st.subheader("Launched but Unsold Units by Segment")
-        unsold_by_segment = (
-            latest_projects.groupby("market_segment", as_index=False)
-            .agg(
-                launched_unsold_units=("launched_unsold_units", "sum")
-            )
-            .sort_values("launched_unsold_units", ascending=False)
-        )
-
-        fig_unsold = px.bar(
-            unsold_by_segment,
-            x="market_segment",
-            y="launched_unsold_units",
-            title="Launched but unsold units by market segment",
-            labels={
-                "market_segment": "Market segment",
-                "launched_unsold_units": "Launched but unsold units",
-            },
-        )
-        st.plotly_chart(fig_unsold, use_container_width=True)
-
         st.subheader("Project Sales Performance")
         project_sales = (
             dev_data.groupby(
@@ -1123,6 +1102,7 @@ with tab_developer:
                     median_psf=("median_psf", "median"),
                 )
             )
+            project_monthly["month_label"] = project_monthly["month"].dt.strftime("%b %Y")
 
             project_latest = latest_projects[
                 latest_projects["project"] == selected_dev_project
@@ -1146,11 +1126,12 @@ with tab_developer:
 
             fig_project_sales = px.bar(
                 project_monthly,
-                x="month",
+                x="month_label",
                 y="units_sold",
                 title=f"Monthly developer sales — {selected_dev_project}",
-                labels={"month": "Month", "units_sold": "Units sold"},
+                labels={"month_label": "Month", "units_sold": "Units sold"},
             )
+            fig_project_sales.update_xaxes(type="category", categoryorder="array", categoryarray=project_monthly["month_label"].tolist())
             st.plotly_chart(fig_project_sales, use_container_width=True)
 
             project_price_data = project_monthly[
@@ -1161,15 +1142,16 @@ with tab_developer:
             if not project_price_data.empty:
                 fig_project_psf = px.line(
                     project_price_data,
-                    x="month",
+                    x="month_label",
                     y="median_psf",
                     markers=True,
                     title=f"Monthly median PSF — {selected_dev_project}",
                     labels={
-                        "month": "Month",
+                        "month_label": "Month",
                         "median_psf": "Median PSF (S$)",
                     },
                 )
+                fig_project_psf.update_xaxes(type="category", categoryorder="array", categoryarray=project_price_data["month_label"].tolist())
                 st.plotly_chart(
                     fig_project_psf, use_container_width=True
                 )
@@ -1179,13 +1161,6 @@ with tab_developer:
                 )
         else:
             st.info("No named projects are available for the selected segment.")
-
-        st.download_button(
-            label="Download developer sales data",
-            data=dev_data.to_csv(index=False).encode("utf-8"),
-            file_name="developer_sales_filtered.csv",
-            mime="text/csv",
-        )
 
         with st.expander("Developer sales methodology"):
             st.markdown(
