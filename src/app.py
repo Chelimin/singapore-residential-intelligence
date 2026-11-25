@@ -1184,13 +1184,12 @@ with tab_developer:
 with tab_new_launch:
     st.header("New Launch Intelligence")
     st.caption(
-        "Project-level monitoring of take-up, sales velocity, launched stock "
-        "and achieved pricing, based on the developer-sales dataset."
+        "Project-level monitoring of take-up and launched stock, "
+        "based on the developer-sales dataset."
     )
 
-    # This module uses the full monthly history to calculate cumulative
-    # take-up and rolling sales velocity correctly. The selected reporting
-    # period controls the trend chart, not the latest cumulative snapshot.
+    # Cumulative project figures are taken from the latest available
+    # monthly snapshot for each project.
     launch_segment_options = ["All segments"] + sorted(
         developer_sales["market_segment"].dropna().unique().tolist()
     )
@@ -1441,7 +1440,7 @@ with tab_new_launch:
                 fig_low_takeup.update_layout(xaxis_range=[0, 100], height=600)
                 st.plotly_chart(fig_low_takeup, use_container_width=True)
             else:
-                st.info("No projects meet the minimum launched-unit threshold.")
+                st.info("No eligible current project snapshots are available for ranking.")
 
             st.divider()
             st.subheader("Sales Velocity")
@@ -1838,9 +1837,7 @@ with tab_new_launch:
                     """
                     - **Take-up rate:** cumulative units sold divided by cumulative units launched.
                     - **Remaining launched stock:** cumulative launched units less cumulative sold units; unlaunched units are excluded.
-                    - **Sales velocity:** monthly units sold and the rolling three-month average of monthly sales.
                     - **Average monthly sales since launch:** cumulative units sold divided by the number of months from first recorded launch to the latest snapshot month.
-                    - **Pricing performance:** change in monthly median PSF between the first and latest available observations. This is not a quality-adjusted index and can be affected by unit mix.
                     - Cumulative project fields are treated as month-end snapshots and are not summed across months.
                     - Projects without a recorded month of new launches have no inferred launch date.
                     """
