@@ -344,17 +344,23 @@ if not quarters:
     st.error("No reporting quarters found in transaction_volumes.csv.")
     st.stop()
 
-selected_period = st.sidebar.selectbox(
-    "Reporting period",
-    ["All available quarters", "Last 10 quarters", "Last 5 years"],
+reporting_period_months = st.sidebar.number_input(
+    "Reporting period (months)",
+    min_value=1,
+    max_value=120,
+    value=12,
+    step=1,
+    help="Choose the exact number of months of data to display. Market data is reported quarterly, so the filtered output will include quarters that fall within this window.",
 )
 
-if selected_period == "Last 10 quarters":
-    visible_quarters = quarters[-10:]
-elif selected_period == "Last 5 years":
-    visible_quarters = quarters[-20:]
-else:
-    visible_quarters = quarters
+latest_quarter_date = pd.Period(quarters[-1], freq="Q").start_time
+period_start_date = latest_quarter_date - pd.DateOffset(
+    months=int(reporting_period_months)
+)
+visible_quarters = [
+    q for q in quarters
+    if pd.Period(q, freq="Q").start_time >= period_start_date
+]
 
 st.sidebar.divider()
 
@@ -422,24 +428,36 @@ with tab_overview:
 
     latest_index = None
     latest_index_quarter = "No data"
-    price_change = None
+    price_change_qoq = None\n    price_change_yoy = None
 
     if not latest_price_data.empty:
         latest_price_row = latest_price_data.iloc[-1]
         latest_index = latest_price_row["index"]
         latest_index_quarter = latest_price_row["quarter"]
 
-        previous_prices = latest_price_data[
-            latest_price_data["quarter_order"]
-            < latest_price_row["quarter_order"]
+        # Calculate QoQ and YoY changes using the full price-index
+        # history, irrespective of the sidebar reporting-period filter.
+        full_price_history = price[
+            price["property_type"] == selected_property
+        ].sort_values("quarter_order")
+        latest_order = latest_price_row["quarter_order"]
+
+        previous_q = full_price_history[
+            full_price_history["quarter_order"] == latest_order - 1
+        ]
+        previous_y = full_price_history[
+            full_price_history["quarter_order"] == latest_order - 4
         ]
 
-        if not previous_prices.empty:
-            previous_index = previous_prices.iloc[-1]["index"]
-            if previous_index:
-                price_change = (
-                    latest_index / previous_index - 1
-                ) * 100
+        if not previous_q.empty and previous_q.iloc[-1]["index"] != 0:
+            price_change_qoq = (
+                latest_index / previous_q.iloc[-1]["index"] - 1
+            ) * 100
+
+        if not previous_y.empty and previous_y.iloc[-1]["index"] != 0:
+            price_change_yoy = (
+                latest_index / previous_y.iloc[-1]["index"] - 1
+            ) * 100
 
     latest_transaction_quarter = "No data"
     latest_units = 0
@@ -465,7 +483,15 @@ with tab_overview:
     c1.metric(
         "Latest price index",
         f"{latest_index:.1f}" if latest_index is not None else "N/A",
-        f"{price_change:+.2f}% QoQ" if price_change is not None else None,
+        (
+            f"{price_change_qoq:+.2f}% QoQ | {price_change_yoy:+.2f}% YoY"
+            if price_change_qoq is not None and price_change_yoy is not None
+            else (
+                f"{price_change_qoq:+.2f}% QoQ"
+                if price_change_qoq is not None
+                else (f"{price_change_yoy:+.2f}% YoY" if price_change_yoy is not None else None)
+            )
+        ),
     )
     c2.metric("Latest transaction volume", f"{latest_units:,.0f}")
     c3.metric("Developer new sales", f"{new_sales:,.0f}")
@@ -1276,20 +1302,7 @@ with tab_new_launch:
             .merge(first_launch, on=launch_keys, how="left")
         )
 
-        # Compare every project's last update with the latest month in the
-        # dataset. This avoids treating old project snapshots as current.
         latest_dataset_month = monthly_project["month"].max()
-        latest_snapshot["snapshot_age_months"] = (
-            (latest_dataset_month.year - latest_snapshot["month"].dt.year) * 12
-            + latest_dataset_month.month
-            - latest_snapshot["month"].dt.month
-        )
-        latest_snapshot["is_current_snapshot"] = (
-            latest_snapshot["snapshot_age_months"] <= 2
-        )
-        latest_snapshot["reporting_status"] = latest_snapshot[
-            "is_current_snapshot"
-        ].map({True: "Current (within 2 months)", False: "Stale (>2 months)"})
 
         # Keep only projects with launched units. A project with zero launched
         # units cannot have a meaningful take-up rate.
@@ -1318,15 +1331,9 @@ with tab_new_launch:
                 / latest_snapshot["sales_since_launch_months"].replace(0, pd.NA)
             )
 
-            # Portfolio KPIs use only project snapshots within two months
-            # of the dataset's latest reporting month. Stale projects remain
-            # visible in the project table but are excluded from current totals.
+            # Use each project's latest available snapshot, without a stale-snapshot classification.
             current_snapshot = latest_snapshot[
-                latest_snapshot["is_current_snapshot"]
-                & (~latest_snapshot["take_up_anomaly"])
-            ].copy()
-            stale_snapshot = latest_snapshot[
-                ~latest_snapshot["is_current_snapshot"]
+                ~latest_snapshot["take_up_anomaly"]
             ].copy()
 
             total_launched_stock = current_snapshot["launched_to_date"].sum()
@@ -1340,33 +1347,18 @@ with tab_new_launch:
 
             st.caption(
                 f"Latest dataset month: {latest_dataset_month:%b %Y}. "
-                f"Portfolio totals include {len(current_snapshot):,} current project snapshots "
-                f"and exclude {len(stale_snapshot):,} stale snapshots and projects with "
-                "sold units exceeding launched units."
+                f"Portfolio totals use each project's latest available snapshot and exclude "
+                "projects with sold units exceeding launched units."
             )
 
-            k1, k2, k3, k4, k5 = st.columns(5)
+            k1, k2, k3, k4 = st.columns(4)
             k1.metric("Current launched units", f"{total_launched_stock:,.0f}")
             k2.metric("Current sold units", f"{total_sold_stock:,.0f}")
             k3.metric("Weighted take-up", f"{weighted_take_up:.1f}%")
+            with k3:
+                st.caption("Total sold units ÷ total launched units across the included projects. Larger projects carry more weight.")
             k4.metric("Current launched-unsold", f"{total_remaining_stock:,.0f}")
-            k5.metric("Stale project snapshots", f"{len(stale_snapshot):,}")
-
-            with st.expander("Review stale snapshots and data-quality exceptions"):
-                stale_columns = [
-                    "project", "street", "district", "month",
-                    "snapshot_age_months", "launched_to_date",
-                    "sold_to_date", "remaining_launched_stock",
-                ]
-                if not stale_snapshot.empty:
-                    st.markdown("**Stale project snapshots**")
-                    st.dataframe(
-                        stale_snapshot[stale_columns].sort_values(
-                            "snapshot_age_months", ascending=False
-                        ),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+            with st.expander("Review project data-quality exceptions"):
                 quality_issues = latest_snapshot[
                     latest_snapshot["take_up_anomaly"]
                     | latest_snapshot["unsold_data_discrepancy"]
@@ -1391,48 +1383,41 @@ with tab_new_launch:
                     st.success("No stale snapshots or flagged data-quality exceptions.");
 
             st.divider()
-            st.subheader("Project Take-up Rate")
+            st.subheader("Estimated Months to Sell Out")
             st.caption(
-                "Ranked by cumulative sold units divided by cumulative launched units. "
-                "Projects with fewer than 10 launched units are excluded from the ranking by default."
+                "Estimated total sell-out duration = launched units divided by average monthly sales since launch. "
+                "Ranked from fastest estimated sell-out to slowest. Projects with fewer than 10 launched units are excluded."
             )
             ranked_projects = current_snapshot[
                 (current_snapshot["launched_to_date"] >= 10)
                 & (~current_snapshot["take_up_anomaly"])
+                & (current_snapshot["average_monthly_sales_since_launch"] > 0)
             ].copy()
+            ranked_projects["estimated_sellout_months"] = (
+                ranked_projects["launched_to_date"]
+                / ranked_projects["average_monthly_sales_since_launch"]
+            )
+            velocity_top = ranked_projects.sort_values(
+                "estimated_sellout_months", ascending=True
+            ).head(10)
 
-            if not ranked_projects.empty:
-                takeup_top = ranked_projects.sort_values(
-                    "take_up_rate_pct", ascending=False
-                ).head(10)
-                fig_takeup = px.bar(
-                    takeup_top.sort_values("take_up_rate_pct"),
-                    x="take_up_rate_pct",
+            if not velocity_top.empty:
+                fig_velocity = px.bar(
+                    velocity_top.sort_values("estimated_sellout_months", ascending=False),
+                    x="estimated_sellout_months",
                     y="project",
                     orientation="h",
-                    hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="Top 10 projects by take-up rate",
-                    labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
+                    hover_data=["launched_to_date", "sold_to_date", "take_up_rate_pct", "average_monthly_sales_since_launch"],
+                    title="10 projects with the fastest estimated sell-out duration",
+                    labels={
+                        "estimated_sellout_months": "Estimated months to sell out",
+                        "project": "Project",
+                    },
                 )
-                fig_takeup.update_layout(xaxis_range=[0, 100], height=600)
-                st.plotly_chart(fig_takeup, use_container_width=True)
-
-                low_takeup = ranked_projects.sort_values(
-                    "take_up_rate_pct", ascending=True
-                ).head(10)
-                fig_low_takeup = px.bar(
-                    low_takeup.sort_values("take_up_rate_pct", ascending=False),
-                    x="take_up_rate_pct",
-                    y="project",
-                    orientation="h",
-                    hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="10 projects with the lowest take-up rates",
-                    labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
-                )
-                fig_low_takeup.update_layout(xaxis_range=[0, 100], height=600)
-                st.plotly_chart(fig_low_takeup, use_container_width=True)
+                fig_velocity.update_layout(height=600)
+                st.plotly_chart(fig_velocity, use_container_width=True)
             else:
-                st.info("No eligible current project snapshots are available for ranking.")
+                st.info("No eligible projects with sufficient sales history are available for the sell-out duration ranking.")
 
             st.divider()
             st.subheader("Remaining Launched Stock")
@@ -1484,18 +1469,13 @@ with tab_new_launch:
                 use_container_width=True,
                 hide_index=True,
             )
-            st.download_button(
-                "Download New Launch Intelligence scorecard",
-                data=scorecard[score_columns].to_csv(index=False).encode("utf-8"),
-                file_name="new_launch_intelligence.csv",
-                mime="text/csv",
-            )
-
             with st.expander("Definitions and methodology"):
                 st.markdown(
                     """
                     - **Take-up rate:** cumulative units sold divided by cumulative units launched.
                     - **Remaining launched stock:** cumulative launched units less cumulative sold units; unlaunched units are excluded.
+                    - **Weighted take-up:** total cumulative sold units divided by total cumulative launched units across the included projects; projects with more launched units have proportionally more influence.
+                    - **Estimated months to sell out:** launched units divided by average monthly sales since launch. This is a simple extrapolation and assumes sales continue at the historical average rate.
                     - **Average monthly sales since launch:** cumulative units sold divided by the number of months from first recorded launch to the latest snapshot month.
                     - Cumulative project fields are treated as month-end snapshots and are not summed across months.
                     - Projects without a recorded month of new launches have no inferred launch date.
