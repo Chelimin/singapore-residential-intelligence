@@ -344,22 +344,39 @@ if not quarters:
     st.error("No reporting quarters found in transaction_volumes.csv.")
     st.stop()
 
-reporting_period_months = st.sidebar.number_input(
-    "Reporting period (months)",
-    min_value=1,
-    max_value=120,
-    value=12,
-    step=1,
-    help="Choose the exact number of months of data to display. Market data is reported quarterly, so the filtered output will include quarters that fall within this window.",
+quarter_labels = quarters
+latest_quarter_order = quarter_order(quarter_labels[-1])
+default_start_order = latest_quarter_order - 4
+default_start_index = next(
+    (i for i, q in enumerate(quarter_labels) if quarter_order(q) >= default_start_order),
+    0,
 )
 
-latest_quarter_date = pd.Period(quarters[-1], freq="Q").start_time
-period_start_date = latest_quarter_date - pd.DateOffset(
-    months=int(reporting_period_months)
-)
+period_col_start, period_col_end = st.sidebar.columns(2)
+with period_col_start:
+    selected_start_quarter = st.selectbox(
+        "Start quarter",
+        quarter_labels,
+        index=default_start_index,
+        key="reporting_start_quarter",
+    )
+with period_col_end:
+    selected_end_quarter = st.selectbox(
+        "End quarter",
+        quarter_labels,
+        index=len(quarter_labels) - 1,
+        key="reporting_end_quarter",
+    )
+
+start_order = quarter_order(selected_start_quarter)
+end_order = quarter_order(selected_end_quarter)
+if start_order > end_order:
+    st.sidebar.warning("Start quarter is after end quarter. The selected range will be reversed.")
+    start_order, end_order = end_order, start_order
+
 visible_quarters = [
     q for q in quarters
-    if pd.Period(q, freq="Q").start_time >= period_start_date
+    if start_order <= quarter_order(q) <= end_order
 ]
 
 st.sidebar.divider()
@@ -397,8 +414,7 @@ property_filtered = property_transactions[
 (
     tab_overview,
     tab_transactions,
-    tab_projects,
-    tab_developer,
+    tab_projects,    tab_developer,
     tab_new_launch,
     tab_data,
 ) = st.tabs(
@@ -797,8 +813,7 @@ with tab_projects:
         total_project_records = project_summary["transaction_records"].sum()
         overall_median_psf = project_data["psf"].median()
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Projects analysed", f"{total_projects:,}")
+        k1, k2, k3, k4 = st.columns(4)        k1.metric("Projects analysed", f"{total_projects:,}")
         k2.metric("Units transacted", f"{total_project_units:,.0f}")
         k3.metric("Transaction records", f"{total_project_records:,.0f}")
         k4.metric("Overall median PSF", format_psf(overall_median_psf))
@@ -929,12 +944,10 @@ with tab_developer:
         key=quarter_order,
     )
 
-    if selected_period == "Last 10 quarters":
-        dev_visible_quarters = dev_quarters[-10:]
-    elif selected_period == "Last 5 years":
-        dev_visible_quarters = dev_quarters[-20:]
-    else:
-        dev_visible_quarters = dev_quarters
+    dev_visible_quarters = [
+        q for q in dev_quarters
+        if start_order <= quarter_order(q) <= end_order
+    ]
 
     dev_data = developer_sales[
         developer_sales["quarter_key"].isin(dev_visible_quarters)
@@ -1197,8 +1210,7 @@ with tab_developer:
                 - Cumulative sales and launches are project-level reported figures.
                 - Launched but unsold units are cumulative launches less cumulative sales.
                 - The latest available record for each project is used for the stock snapshot.
-                - Units not yet launched are excluded from launched-but-unsold units.
-                - Monthly median PSF values of zero are treated as unavailable.
+                - Units not yet launched are excluded from launched-but-unsold units.                - Monthly median PSF values of zero are treated as unavailable.
                 - Monthly sales and launch figures are not annualised.
                 """
             )
