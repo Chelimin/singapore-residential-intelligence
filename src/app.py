@@ -352,21 +352,18 @@ default_start_index = next(
     0,
 )
 
-period_col_start, period_col_end = st.sidebar.columns(2)
-with period_col_start:
-    selected_start_quarter = st.selectbox(
-        "Start quarter",
-        quarter_labels,
-        index=default_start_index,
-        key="reporting_start_quarter",
-    )
-with period_col_end:
-    selected_end_quarter = st.selectbox(
-        "End quarter",
-        quarter_labels,
-        index=len(quarter_labels) - 1,
-        key="reporting_end_quarter",
-    )
+selected_start_quarter = st.sidebar.selectbox(
+    "Start quarter",
+    quarter_labels,
+    index=default_start_index,
+    key="reporting_start_quarter",
+)
+selected_end_quarter = st.sidebar.selectbox(
+    "End quarter",
+    quarter_labels,
+    index=len(quarter_labels) - 1,
+    key="reporting_end_quarter",
+)
 
 start_order = quarter_order(selected_start_quarter)
 end_order = quarter_order(selected_end_quarter)
@@ -410,6 +407,38 @@ property_filtered = property_transactions[
 # ============================================================
 # 6. DASHBOARD NAVIGATION
 # ============================================================
+
+# Make tabs visually distinct and easier to recognise as clickable.
+st.markdown(
+    """
+    <style>
+    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+        border: 1px solid #9aa6b2;
+        border-radius: 8px 8px 0 0;
+        background-color: #eef2f6;
+        padding: 0.55rem 1rem;
+        margin-right: 0.25rem;
+        font-weight: 600;
+        color: #263746;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+        background-color: #dce7f1;
+        border-color: #536b82;
+        color: #102a43;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #d0e2f2;
+        border-color: #486581;
+        border-bottom: 3px solid #1f5f99;
+        color: #102a43;
+    }
+    div[data-testid="stTabs"] div[data-baseweb="tab-list"] {
+        gap: 0.2rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 (
     tab_overview,
@@ -569,8 +598,15 @@ with tab_overview:
     st.subheader("Transaction Status")
 
     if not filtered_transactions.empty:
+        # Exclude missing/placeholder status labels such as "NA"/"na".
+        status_transactions = filtered_transactions[
+            filtered_transactions["sale_status"].notna()
+            & (filtered_transactions["sale_status"].astype(str).str.strip() != "")
+            & (~filtered_transactions["sale_status"].astype(str).str.strip().str.lower().isin(["na", "n/a", "nan"]))
+        ].copy()
+
         status_chart = (
-            filtered_transactions.groupby(
+            status_transactions.groupby(
                 ["quarter", "sale_status"], as_index=False
             )["units"]
             .sum()
