@@ -813,7 +813,8 @@ with tab_projects:
         total_project_records = project_summary["transaction_records"].sum()
         overall_median_psf = project_data["psf"].median()
 
-        k1, k2, k3, k4 = st.columns(4)        k1.metric("Projects analysed", f"{total_projects:,}")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Projects analysed", f"{total_projects:,}")
         k2.metric("Units transacted", f"{total_project_units:,.0f}")
         k3.metric("Transaction records", f"{total_project_records:,.0f}")
         k4.metric("Overall median PSF", format_psf(overall_median_psf))
