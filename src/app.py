@@ -428,7 +428,8 @@ with tab_overview:
 
     latest_index = None
     latest_index_quarter = "No data"
-    price_change_qoq = None\n    price_change_yoy = None
+    price_change_qoq = None
+    price_change_yoy = None
 
     if not latest_price_data.empty:
         latest_price_row = latest_price_data.iloc[-1]
@@ -1379,8 +1380,8 @@ with tab_new_launch:
                         use_container_width=True,
                         hide_index=True,
                     )
-                if stale_snapshot.empty and quality_issues.empty:
-                    st.success("No stale snapshots or flagged data-quality exceptions.");
+                if quality_issues.empty:
+                    st.success("No flagged project data-quality exceptions.");
 
             st.divider()
             st.subheader("Estimated Months to Sell Out")
