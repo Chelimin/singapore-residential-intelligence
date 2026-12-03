@@ -412,28 +412,38 @@ property_filtered = property_transactions[
 st.markdown(
     """
     <style>
+    /* Strong, high-contrast tab styling across Streamlit DOM versions. */
+    div[data-testid="stTabs"] [role="tablist"] {
+        gap: 0.45rem;
+        border-bottom: 2px solid #9aa6b2;
+        padding-bottom: 0.35rem;
+    }
+    div[data-testid="stTabs"] [role="tab"],
     div[data-testid="stTabs"] button[data-baseweb="tab"] {
-        border: 1px solid #9aa6b2;
-        border-radius: 8px 8px 0 0;
-        background-color: #eef2f6;
-        padding: 0.55rem 1rem;
-        margin-right: 0.25rem;
-        font-weight: 600;
-        color: #263746;
+        border: 2px solid #8795a3 !important;
+        border-radius: 9px 9px 0 0 !important;
+        background: #e8edf2 !important;
+        color: #243746 !important;
+        padding: 0.7rem 1.05rem !important;
+        min-height: 3rem;
+        margin-right: 0.1rem;
+        font-weight: 700 !important;
+        opacity: 1 !important;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.10);
     }
+    div[data-testid="stTabs"] [role="tab"]:hover,
     div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
-        background-color: #dce7f1;
-        border-color: #536b82;
-        color: #102a43;
+        background: #d5e2ee !important;
+        border-color: #405b73 !important;
+        color: #102a43 !important;
     }
+    div[data-testid="stTabs"] [role="tab"][aria-selected="true"],
     div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
-        background-color: #d0e2f2;
-        border-color: #486581;
-        border-bottom: 3px solid #1f5f99;
-        color: #102a43;
-    }
-    div[data-testid="stTabs"] div[data-baseweb="tab-list"] {
-        gap: 0.2rem;
+        background: #c5dced !important;
+        border: 2px solid #24577a !important;
+        border-bottom: 5px solid #145a86 !important;
+        color: #102a43 !important;
+        box-shadow: 0 2px 5px rgba(20,90,134,0.22);
     }
     </style>
     """,
@@ -464,7 +474,7 @@ st.markdown(
 
 with tab_overview:
     st.header("Market Overview")
-    st.subheader("Market at a glance")
+    st.subheader("Latest quarterly data at a glance")
 
     latest_price_data = filtered_price.sort_values("quarter_order")
     latest_transaction_data = filtered_transactions.sort_values(
@@ -1266,20 +1276,9 @@ with tab_new_launch:
 
     # Cumulative project figures are taken from the latest available
     # monthly snapshot for each project.
-    launch_segment_options = ["All segments"] + sorted(
-        developer_sales["market_segment"].dropna().unique().tolist()
-    )
-    selected_launch_segment = st.selectbox(
-        "Market segment",
-        launch_segment_options,
-        key="new_launch_segment",
-    )
-
+    # Use all market segments; the former segment selector and portfolio
+    # summary panel have been removed to keep this tab focused on project analysis.
     launch_source = developer_sales.copy()
-    if selected_launch_segment != "All segments":
-        launch_source = launch_source[
-            launch_source["market_segment"] == selected_launch_segment
-        ].copy()
 
     launch_source = launch_source.dropna(
         subset=["month", "project"]
@@ -1394,43 +1393,6 @@ with tab_new_launch:
                 if total_launched_stock > 0 else 0
             )
             latest_data_month = latest_snapshot["month"].max()
-
-            st.caption(
-                f"Latest dataset month: {latest_dataset_month:%b %Y}. "
-                f"Portfolio totals use each project's latest available snapshot and exclude "
-                "projects with sold units exceeding launched units."
-            )
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Current launched units", f"{total_launched_stock:,.0f}")
-            k2.metric("Current sold units", f"{total_sold_stock:,.0f}")
-            k3.metric("Weighted take-up", f"{weighted_take_up:.1f}%")
-            with k3:
-                st.caption("Total sold units ÷ total launched units across the included projects. Larger projects carry more weight.")
-            k4.metric("Current launched-unsold", f"{total_remaining_stock:,.0f}")
-            with st.expander("Review project data-quality exceptions"):
-                quality_issues = latest_snapshot[
-                    latest_snapshot["take_up_anomaly"]
-                    | latest_snapshot["unsold_data_discrepancy"]
-                    | latest_snapshot["launched_exceeds_project_size"]
-                ].copy()
-                if not quality_issues.empty:
-                    st.markdown("**Project-level data-quality exceptions**")
-                    st.dataframe(
-                        quality_issues[
-                            [
-                                "project", "street", "district", "month",
-                                "launched_to_date", "sold_to_date",
-                                "launched_unsold_units", "calculated_unsold",
-                                "sold_exceeds_launched",
-                                "launched_exceeds_project_size",
-                            ]
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-                if quality_issues.empty:
-                    st.success("No flagged project data-quality exceptions.");
 
             st.divider()
             st.subheader("Estimated Months to Sell Out")
