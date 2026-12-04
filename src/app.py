@@ -344,17 +344,37 @@ if not quarters:
     st.error("No reporting quarters found in transaction_volumes.csv.")
     st.stop()
 
-selected_period = st.sidebar.selectbox(
-    "Reporting period",
-    ["All available quarters", "Last 10 quarters", "Last 5 years"],
+quarter_labels = quarters
+latest_quarter_order = quarter_order(quarter_labels[-1])
+default_start_order = latest_quarter_order - 4
+default_start_index = next(
+    (i for i, q in enumerate(quarter_labels) if quarter_order(q) >= default_start_order),
+    0,
 )
 
-if selected_period == "Last 10 quarters":
-    visible_quarters = quarters[-10:]
-elif selected_period == "Last 5 years":
-    visible_quarters = quarters[-20:]
-else:
-    visible_quarters = quarters
+selected_start_quarter = st.sidebar.selectbox(
+    "Start quarter",
+    quarter_labels,
+    index=default_start_index,
+    key="reporting_start_quarter",
+)
+selected_end_quarter = st.sidebar.selectbox(
+    "End quarter",
+    quarter_labels,
+    index=len(quarter_labels) - 1,
+    key="reporting_end_quarter",
+)
+
+start_order = quarter_order(selected_start_quarter)
+end_order = quarter_order(selected_end_quarter)
+if start_order > end_order:
+    st.sidebar.warning("Start quarter is after end quarter. The selected range will be reversed.")
+    start_order, end_order = end_order, start_order
+
+visible_quarters = [
+    q for q in quarters
+    if start_order <= quarter_order(q) <= end_order
+]
 
 st.sidebar.divider()
 
@@ -388,11 +408,52 @@ property_filtered = property_transactions[
 # 6. DASHBOARD NAVIGATION
 # ============================================================
 
+# Make tabs visually distinct and easier to recognise as clickable.
+st.markdown(
+    """
+    <style>
+    /* Strong, high-contrast tab styling across Streamlit DOM versions. */
+    div[data-testid="stTabs"] [role="tablist"] {
+        gap: 0.45rem;
+        border-bottom: 2px solid #9aa6b2;
+        padding-bottom: 0.35rem;
+    }
+    div[data-testid="stTabs"] [role="tab"],
+    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+        border: 2px solid #8795a3 !important;
+        border-radius: 9px 9px 0 0 !important;
+        background: #e8edf2 !important;
+        color: #243746 !important;
+        padding: 0.7rem 1.05rem !important;
+        min-height: 3rem;
+        margin-right: 0.1rem;
+        font-weight: 700 !important;
+        opacity: 1 !important;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.10);
+    }
+    div[data-testid="stTabs"] [role="tab"]:hover,
+    div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+        background: #d5e2ee !important;
+        border-color: #405b73 !important;
+        color: #102a43 !important;
+    }
+    div[data-testid="stTabs"] [role="tab"][aria-selected="true"],
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+        background: #c5dced !important;
+        border: 2px solid #24577a !important;
+        border-bottom: 5px solid #145a86 !important;
+        color: #102a43 !important;
+        box-shadow: 0 2px 5px rgba(20,90,134,0.22);
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 (
     tab_overview,
     tab_transactions,
-    tab_projects,
-    tab_developer,
+    tab_projects,    tab_developer,
     tab_new_launch,
     tab_data,
 ) = st.tabs(
@@ -413,7 +474,7 @@ property_filtered = property_transactions[
 
 with tab_overview:
     st.header("Market Overview")
-    st.subheader("Market at a glance")
+    st.subheader("Latest quarterly data at a glance")
 
     latest_price_data = filtered_price.sort_values("quarter_order")
     latest_transaction_data = filtered_transactions.sort_values(
@@ -422,24 +483,37 @@ with tab_overview:
 
     latest_index = None
     latest_index_quarter = "No data"
-    price_change = None
+    price_change_qoq = None
+    price_change_yoy = None
 
     if not latest_price_data.empty:
         latest_price_row = latest_price_data.iloc[-1]
         latest_index = latest_price_row["index"]
         latest_index_quarter = latest_price_row["quarter"]
 
-        previous_prices = latest_price_data[
-            latest_price_data["quarter_order"]
-            < latest_price_row["quarter_order"]
+        # Calculate QoQ and YoY changes using the full price-index
+        # history, irrespective of the sidebar reporting-period filter.
+        full_price_history = price[
+            price["property_type"] == selected_property
+        ].sort_values("quarter_order")
+        latest_order = latest_price_row["quarter_order"]
+
+        previous_q = full_price_history[
+            full_price_history["quarter_order"] == latest_order - 1
+        ]
+        previous_y = full_price_history[
+            full_price_history["quarter_order"] == latest_order - 4
         ]
 
-        if not previous_prices.empty:
-            previous_index = previous_prices.iloc[-1]["index"]
-            if previous_index:
-                price_change = (
-                    latest_index / previous_index - 1
-                ) * 100
+        if not previous_q.empty and previous_q.iloc[-1]["index"] != 0:
+            price_change_qoq = (
+                latest_index / previous_q.iloc[-1]["index"] - 1
+            ) * 100
+
+        if not previous_y.empty and previous_y.iloc[-1]["index"] != 0:
+            price_change_yoy = (
+                latest_index / previous_y.iloc[-1]["index"] - 1
+            ) * 100
 
     latest_transaction_quarter = "No data"
     latest_units = 0
@@ -465,7 +539,15 @@ with tab_overview:
     c1.metric(
         "Latest price index",
         f"{latest_index:.1f}" if latest_index is not None else "N/A",
-        f"{price_change:+.2f}% QoQ" if price_change is not None else None,
+        (
+            f"{price_change_qoq:+.2f}% QoQ | {price_change_yoy:+.2f}% YoY"
+            if price_change_qoq is not None and price_change_yoy is not None
+            else (
+                f"{price_change_qoq:+.2f}% QoQ"
+                if price_change_qoq is not None
+                else (f"{price_change_yoy:+.2f}% YoY" if price_change_yoy is not None else None)
+            )
+        ),
     )
     c2.metric("Latest transaction volume", f"{latest_units:,.0f}")
     c3.metric("Developer new sales", f"{new_sales:,.0f}")
@@ -526,8 +608,15 @@ with tab_overview:
     st.subheader("Transaction Status")
 
     if not filtered_transactions.empty:
+        # Exclude missing/placeholder status labels such as "NA"/"na".
+        status_transactions = filtered_transactions[
+            filtered_transactions["sale_status"].notna()
+            & (filtered_transactions["sale_status"].astype(str).str.strip() != "")
+            & (~filtered_transactions["sale_status"].astype(str).str.strip().str.lower().isin(["na", "n/a", "nan"]))
+        ].copy()
+
         status_chart = (
-            filtered_transactions.groupby(
+            status_transactions.groupby(
                 ["quarter", "sale_status"], as_index=False
             )["units"]
             .sum()
@@ -782,7 +871,7 @@ with tab_projects:
         top_active = project_summary.sort_values(
             ["units_sold", "transaction_records"],
             ascending=False,
-        ).head(15)
+        ).head(10)
 
         fig_active = px.bar(
             top_active.sort_values("units_sold"),
@@ -794,7 +883,7 @@ with tab_projects:
                 "median_psf",
                 "latest_transaction",
             ],
-            title="Top 15 projects by units transacted",
+            title="Top 10 projects by units transacted",
         )
         fig_active.update_layout(
             xaxis_title="Units transacted",
@@ -815,7 +904,7 @@ with tab_projects:
 
         top_psf = eligible_projects.sort_values(
             "median_psf", ascending=False
-        ).head(15)
+        ).head(10)
 
         if not top_psf.empty:
             fig_top_psf = px.bar(
@@ -824,7 +913,7 @@ with tab_projects:
                 y="project",
                 orientation="h",
                 hover_data=["transaction_records", "units_sold"],
-                title="Top 15 projects by median transaction PSF",
+                title="Top 10 projects by median transaction PSF",
             )
             fig_top_psf.update_layout(
                 xaxis_title="Median PSF (S$)",
@@ -883,327 +972,7 @@ with tab_projects:
         )
         st.plotly_chart(fig_project_trend, use_container_width=True)
 
-        st.subheader("Project Transaction Rankings")
-        display_projects = project_summary.sort_values(
-            "units_sold", ascending=False
-        ).rename(
-            columns={
-                "project": "Project",
-                "median_psf": "Median PSF (S$)",
-                "average_psf": "Average PSF (S$)",
-                "transaction_records": "Transaction Records",
-                "units_sold": "Units Sold",
-                "latest_transaction": "Latest Transaction",
-            }
-        )
 
-        st.dataframe(
-            display_projects,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-    # --------------------------------------------------------
-    # PROJECT PERFORMANCE MONITOR
-    # --------------------------------------------------------
-
-    st.divider()
-    st.header("Project Performance Monitor")
-    st.caption(
-        "Automated screening of project-level price momentum, "
-        "sales momentum and low transaction activity."
-    )
-
-    if project_data.empty:
-        st.info("No project records are available for monitoring.")
-    else:
-        monitor_data = project_data.copy()
-        monitor_data["quarter_period"] = (
-            monitor_data["contract_date"].dt.to_period("Q")
-        )
-
-        current_calendar_quarter = pd.Timestamp.today().to_period("Q")
-        completed_quarters = sorted(
-            q
-            for q in monitor_data["quarter_period"].dropna().unique()
-            if q < current_calendar_quarter
-        )
-
-        if len(completed_quarters) < 2:
-            st.info(
-                "At least two completed quarters are required "
-                "to calculate project performance."
-            )
-        else:
-            previous_quarter = completed_quarters[-2]
-            latest_completed_quarter = completed_quarters[-1]
-            previous_label = str(previous_quarter)
-            latest_label = str(latest_completed_quarter)
-
-            st.write(
-                f"**Comparison period:** {previous_label} "
-                f"versus {latest_label}"
-            )
-
-            quarterly_project = (
-                monitor_data.groupby(
-                    ["project", "quarter_period"], as_index=False
-                )
-                .agg(
-                    median_psf=("psf", "median"),
-                    transaction_records=("psf", "size"),
-                    units_sold=("no_of_units", "sum"),
-                )
-            )
-
-            previous_data = quarterly_project[
-                quarterly_project["quarter_period"] == previous_quarter
-            ].rename(
-                columns={
-                    "median_psf": "previous_median_psf",
-                    "transaction_records": "previous_records",
-                    "units_sold": "previous_units",
-                }
-            ).drop(columns="quarter_period")
-
-            latest_data = quarterly_project[
-                quarterly_project["quarter_period"] == latest_completed_quarter
-            ].rename(
-                columns={
-                    "median_psf": "latest_median_psf",
-                    "transaction_records": "latest_records",
-                    "units_sold": "latest_units",
-                }
-            ).drop(columns="quarter_period")
-
-            monitor = previous_data.merge(
-                latest_data, on="project", how="outer"
-            )
-
-            for column in [
-                "previous_records",
-                "latest_records",
-                "previous_units",
-                "latest_units",
-            ]:
-                monitor[column] = monitor[column].fillna(0)
-
-            valid_price_sample = (
-                (monitor["previous_records"] >= 3)
-                & (monitor["latest_records"] >= 3)
-                & (monitor["previous_median_psf"] > 0)
-            )
-
-            monitor["price_change_pct"] = pd.NA
-            monitor.loc[valid_price_sample, "price_change_pct"] = (
-                monitor.loc[valid_price_sample, "latest_median_psf"]
-                / monitor.loc[valid_price_sample, "previous_median_psf"]
-                - 1
-            ) * 100
-
-            valid_sales_sample = monitor["previous_units"] > 0
-            monitor["sales_change_pct"] = pd.NA
-            monitor.loc[valid_sales_sample, "sales_change_pct"] = (
-                monitor.loc[valid_sales_sample, "latest_units"]
-                / monitor.loc[valid_sales_sample, "previous_units"]
-                - 1
-            ) * 100
-
-            monitor["price_signal"] = "Insufficient data"
-            monitor.loc[monitor["price_change_pct"] >= 5, "price_signal"] = "Rising"
-            monitor.loc[monitor["price_change_pct"] <= -5, "price_signal"] = "Declining"
-            monitor.loc[
-                monitor["price_change_pct"].between(-5, 5),
-                "price_signal",
-            ] = "Stable"
-
-            monitor["sales_signal"] = "Insufficient data"
-            monitor.loc[
-                monitor["sales_change_pct"] >= 50, "sales_signal"
-            ] = "Accelerating"
-            monitor.loc[
-                monitor["sales_change_pct"] <= -50, "sales_signal"
-            ] = "Slowing"
-            monitor.loc[
-                monitor["sales_change_pct"].between(-50, 50),
-                "sales_signal",
-            ] = "Stable"
-
-            monitor["activity_alert"] = (
-                (monitor["previous_records"] >= 5)
-                & (
-                    monitor["latest_units"]
-                    <= monitor["previous_units"] * 0.25
-                )
-                & (monitor["latest_units"] <= 2)
-            )
-
-            def build_watchlist_reason(row):
-                reasons = []
-                if row["price_signal"] == "Rising":
-                    reasons.append("Price rising >5%")
-                elif row["price_signal"] == "Declining":
-                    reasons.append("Price declining >5%")
-
-                if row["sales_signal"] == "Accelerating":
-                    reasons.append("Sales accelerating >50%")
-                elif row["sales_signal"] == "Slowing":
-                    reasons.append("Sales slowing >50%")
-
-                if row["activity_alert"]:
-                    reasons.append("Low recent activity")
-
-                return "; ".join(reasons) if reasons else "No significant signal"
-
-            monitor["watchlist_reason"] = monitor.apply(
-                build_watchlist_reason, axis=1
-            )
-
-            rising_count = (monitor["price_signal"] == "Rising").sum()
-            declining_count = (monitor["price_signal"] == "Declining").sum()
-            slowing_count = (monitor["sales_signal"] == "Slowing").sum()
-            low_activity_count = monitor["activity_alert"].sum()
-
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Projects with rising PSF", f"{rising_count:,}")
-            m2.metric("Projects with declining PSF", f"{declining_count:,}")
-            m3.metric("Projects with slowing sales", f"{slowing_count:,}")
-            m4.metric("Low activity alerts", f"{low_activity_count:,}")
-
-            st.subheader("Project Price Momentum")
-            price_momentum = monitor.dropna(
-                subset=["price_change_pct"]
-            ).copy()
-
-            if not price_momentum.empty:
-                price_momentum = price_momentum.sort_values(
-                    "price_change_pct", ascending=False
-                )
-                chart_data = pd.concat(
-                    [price_momentum.head(10), price_momentum.tail(10)]
-                ).drop_duplicates(subset=["project"])
-
-                fig_momentum = px.bar(
-                    chart_data.sort_values("price_change_pct"),
-                    x="price_change_pct",
-                    y="project",
-                    orientation="h",
-                    color="price_change_pct",
-                    color_continuous_midpoint=0,
-                    hover_data=[
-                        "previous_median_psf",
-                        "latest_median_psf",
-                        "previous_records",
-                        "latest_records",
-                    ],
-                    title=(
-                        f"Top price increases and decreases: "
-                        f"{previous_label} to {latest_label}"
-                    ),
-                )
-                fig_momentum.update_layout(
-                    xaxis_title="Change in median PSF (%)",
-                    yaxis_title="",
-                    height=650,
-                )
-                st.plotly_chart(fig_momentum, use_container_width=True)
-            else:
-                st.info(
-                    "Insufficient project transaction records "
-                    "to calculate price momentum."
-                )
-
-            st.subheader("Projects with Low Recent Activity")
-            low_activity = monitor[
-                monitor["activity_alert"]
-            ].sort_values("previous_units", ascending=False)
-
-            if not low_activity.empty:
-                st.dataframe(
-                    low_activity[
-                        [
-                            "project",
-                            "previous_units",
-                            "latest_units",
-                            "previous_records",
-                            "latest_records",
-                            "price_change_pct",
-                        ]
-                    ].rename(
-                        columns={
-                            "project": "Project",
-                            "previous_units": f"Units ({previous_label})",
-                            "latest_units": f"Units ({latest_label})",
-                            "previous_records": "Previous records",
-                            "latest_records": "Latest records",
-                            "price_change_pct": "Median PSF change (%)",
-                        }
-                    ),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-            else:
-                st.info(
-                    "No projects met the current low-activity alert criteria."
-                )
-
-            st.subheader("Project Watchlist")
-            watchlist = monitor[
-                monitor["watchlist_reason"] != "No significant signal"
-            ].copy()
-
-            if not watchlist.empty:
-                watchlist = watchlist.sort_values(
-                    ["activity_alert", "previous_units"],
-                    ascending=[False, False],
-                )
-                st.dataframe(
-                    watchlist[
-                        [
-                            "project",
-                            "previous_median_psf",
-                            "latest_median_psf",
-                            "price_change_pct",
-                            "previous_units",
-                            "latest_units",
-                            "sales_change_pct",
-                            "watchlist_reason",
-                        ]
-                    ].rename(
-                        columns={
-                            "project": "Project",
-                            "previous_median_psf": "Previous median PSF",
-                            "latest_median_psf": "Latest median PSF",
-                            "price_change_pct": "PSF change (%)",
-                            "previous_units": "Previous units",
-                            "latest_units": "Latest units",
-                            "sales_change_pct": "Sales change (%)",
-                            "watchlist_reason": "Monitor signal",
-                        }
-                    ),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-            else:
-                st.info("No projects currently meet the watchlist criteria.")
-
-            with st.expander("View all project monitoring results"):
-                st.dataframe(
-                    monitor.sort_values(
-                        "latest_units", ascending=False
-                    ),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-            st.caption(
-                "Methodology: Price momentum requires at least 3 transaction "
-                "records in each quarter. Sales momentum is calculated against "
-                "the previous quarter's units. Low activity requires at least "
-                "5 previous-quarter records and no more than 2 latest-quarter "
-                "units, with latest units at 25% or less of the previous quarter. "
-                "Signals are screening indicators, not forecasts."
-            )
 
 
 # ============================================================
@@ -1222,12 +991,10 @@ with tab_developer:
         key=quarter_order,
     )
 
-    if selected_period == "Last 10 quarters":
-        dev_visible_quarters = dev_quarters[-10:]
-    elif selected_period == "Last 5 years":
-        dev_visible_quarters = dev_quarters[-20:]
-    else:
-        dev_visible_quarters = dev_quarters
+    dev_visible_quarters = [
+        q for q in dev_quarters
+        if start_order <= quarter_order(q) <= end_order
+    ]
 
     dev_data = developer_sales[
         developer_sales["quarter_key"].isin(dev_visible_quarters)
@@ -1354,27 +1121,6 @@ with tab_developer:
         )
         st.plotly_chart(fig_launch_sales, use_container_width=True)
 
-        st.subheader("Launched but Unsold Units by Segment")
-        unsold_by_segment = (
-            latest_projects.groupby("market_segment", as_index=False)
-            .agg(
-                launched_unsold_units=("launched_unsold_units", "sum")
-            )
-            .sort_values("launched_unsold_units", ascending=False)
-        )
-
-        fig_unsold = px.bar(
-            unsold_by_segment,
-            x="market_segment",
-            y="launched_unsold_units",
-            title="Launched but unsold units by market segment",
-            labels={
-                "market_segment": "Market segment",
-                "launched_unsold_units": "Launched but unsold units",
-            },
-        )
-        st.plotly_chart(fig_unsold, use_container_width=True)
-
         st.subheader("Project Sales Performance")
         project_sales = (
             dev_data.groupby(
@@ -1411,9 +1157,9 @@ with tab_developer:
             how="left",
         )
 
-        st.markdown("**Top 15 projects by developer sales**")
+        st.markdown("**Top 10 projects by developer sales**")
         st.dataframe(
-            project_sales.head(15).reset_index(drop=True),
+            project_sales.head(10).reset_index(drop=True),
             use_container_width=True,
             hide_index=True,
         )
@@ -1443,6 +1189,7 @@ with tab_developer:
                     median_psf=("median_psf", "median"),
                 )
             )
+            project_monthly["month_label"] = project_monthly["month"].dt.strftime("%b %Y")
 
             project_latest = latest_projects[
                 latest_projects["project"] == selected_dev_project
@@ -1466,29 +1213,32 @@ with tab_developer:
 
             fig_project_sales = px.bar(
                 project_monthly,
-                x="month",
+                x="month_label",
                 y="units_sold",
                 title=f"Monthly developer sales — {selected_dev_project}",
-                labels={"month": "Month", "units_sold": "Units sold"},
+                labels={"month_label": "Month", "units_sold": "Units sold"},
             )
+            fig_project_sales.update_xaxes(type="category", categoryorder="array", categoryarray=project_monthly["month_label"].tolist())
             st.plotly_chart(fig_project_sales, use_container_width=True)
 
-            project_price_data = project_monthly.dropna(
-                subset=["median_psf"]
-            )
+            project_price_data = project_monthly[
+                project_monthly["median_psf"].notna()
+                & (project_monthly["median_psf"] > 0)
+            ]
 
             if not project_price_data.empty:
                 fig_project_psf = px.line(
                     project_price_data,
-                    x="month",
+                    x="month_label",
                     y="median_psf",
                     markers=True,
                     title=f"Monthly median PSF — {selected_dev_project}",
                     labels={
-                        "month": "Month",
+                        "month_label": "Month",
                         "median_psf": "Median PSF (S$)",
                     },
                 )
+                fig_project_psf.update_xaxes(type="category", categoryorder="array", categoryarray=project_price_data["month_label"].tolist())
                 st.plotly_chart(
                     fig_project_psf, use_container_width=True
                 )
@@ -1499,13 +1249,6 @@ with tab_developer:
         else:
             st.info("No named projects are available for the selected segment.")
 
-        st.download_button(
-            label="Download developer sales data",
-            data=dev_data.to_csv(index=False).encode("utf-8"),
-            file_name="developer_sales_filtered.csv",
-            mime="text/csv",
-        )
-
         with st.expander("Developer sales methodology"):
             st.markdown(
                 """
@@ -1514,8 +1257,7 @@ with tab_developer:
                 - Cumulative sales and launches are project-level reported figures.
                 - Launched but unsold units are cumulative launches less cumulative sales.
                 - The latest available record for each project is used for the stock snapshot.
-                - Units not yet launched are excluded from launched-but-unsold units.
-                - Monthly median PSF values of zero are treated as unavailable.
+                - Units not yet launched are excluded from launched-but-unsold units.                - Monthly median PSF values of zero are treated as unavailable.
                 - Monthly sales and launch figures are not annualised.
                 """
             )
@@ -1528,27 +1270,15 @@ with tab_developer:
 with tab_new_launch:
     st.header("New Launch Intelligence")
     st.caption(
-        "Project-level monitoring of take-up, sales velocity, launched stock "
-        "and achieved pricing, based on the developer-sales dataset."
+        "Project-level monitoring of take-up and launched stock, "
+        "based on the developer-sales dataset."
     )
 
-    # This module uses the full monthly history to calculate cumulative
-    # take-up and rolling sales velocity correctly. The selected reporting
-    # period controls the trend chart, not the latest cumulative snapshot.
-    launch_segment_options = ["All segments"] + sorted(
-        developer_sales["market_segment"].dropna().unique().tolist()
-    )
-    selected_launch_segment = st.selectbox(
-        "Market segment",
-        launch_segment_options,
-        key="new_launch_segment",
-    )
-
+    # Cumulative project figures are taken from the latest available
+    # monthly snapshot for each project.
+    # Use all market segments; the former segment selector and portfolio
+    # summary panel have been removed to keep this tab focused on project analysis.
     launch_source = developer_sales.copy()
-    if selected_launch_segment != "All segments":
-        launch_source = launch_source[
-            launch_source["market_segment"] == selected_launch_segment
-        ].copy()
 
     launch_source = launch_source.dropna(
         subset=["month", "project"]
@@ -1557,7 +1287,11 @@ with tab_new_launch:
     if launch_source.empty:
         st.info("No developer-sales records are available for this segment.")
     else:
-        launch_keys = ["project", "street", "district"]
+        # Include developer and market segment in the identity key to
+        # reduce accidental merging of similarly named projects.
+        launch_keys = [
+            "project", "street", "district", "developer", "market_segment"
+        ]
 
         # Aggregate to one row per project-month. Cumulative fields use max,
         # not sum, because they are month-end snapshots.
@@ -1579,19 +1313,26 @@ with tab_new_launch:
             .sort_values(launch_keys + ["month"])
         )
 
-        # Derive stock from cumulative launches less cumulative sales.
-        # Prefer the supplied launched-unsold field when available, but
-        # fall back to the arithmetic difference if it is missing.
-        calculated_unsold = (
+        # Recalculate launched-unsold stock from cumulative snapshots.
+        # The source file may encode missing reported values as zero, so
+        # relying on notna() would incorrectly preserve those zeros.
+        monthly_project["calculated_unsold"] = (
             monthly_project["launched_to_date"]
             - monthly_project["sold_to_date"]
-        ).clip(lower=0)
+        )
+        monthly_project["unsold_data_discrepancy"] = (
+            monthly_project["launched_unsold_units"]
+            != monthly_project["calculated_unsold"]
+        )
+        monthly_project["sold_exceeds_launched"] = (
+            monthly_project["sold_to_date"] > monthly_project["launched_to_date"]
+        )
+        monthly_project["launched_exceeds_project_size"] = (
+            monthly_project["launched_to_date"] > monthly_project["total_project_units"]
+        )
         monthly_project["remaining_launched_stock"] = (
-            monthly_project["launched_unsold_units"].where(
-                monthly_project["launched_unsold_units"].notna(),
-                calculated_unsold,
-            )
-        ).clip(lower=0)
+            monthly_project["calculated_unsold"].clip(lower=0)
+        )
 
         # First month in which a project recorded launched units.
         first_launch = (
@@ -1610,6 +1351,8 @@ with tab_new_launch:
             .merge(first_launch, on=launch_keys, how="left")
         )
 
+        latest_dataset_month = monthly_project["month"].max()
+
         # Keep only projects with launched units. A project with zero launched
         # units cannot have a meaningful take-up rate.
         latest_snapshot = latest_snapshot[
@@ -1623,8 +1366,8 @@ with tab_new_launch:
                 latest_snapshot["sold_to_date"]
                 / latest_snapshot["launched_to_date"]
             ) * 100
-            latest_snapshot["take_up_rate_pct"] = (
-                latest_snapshot["take_up_rate_pct"].clip(0, 100)
+            latest_snapshot["take_up_anomaly"] = (
+                latest_snapshot["sold_to_date"] > latest_snapshot["launched_to_date"]
             )
             latest_snapshot["sales_since_launch_months"] = (
                 (latest_snapshot["month"].dt.year - latest_snapshot["first_launch_month"].dt.year) * 12
@@ -1637,195 +1380,73 @@ with tab_new_launch:
                 / latest_snapshot["sales_since_launch_months"].replace(0, pd.NA)
             )
 
-            # Latest snapshot KPIs: do not sum monthly cumulative values.
-            total_launched_stock = latest_snapshot["launched_to_date"].sum()
-            total_sold_stock = latest_snapshot["sold_to_date"].sum()
-            total_remaining_stock = latest_snapshot["remaining_launched_stock"].sum()
+            # Use each project's latest available snapshot, without a stale-snapshot classification.
+            current_snapshot = latest_snapshot[
+                ~latest_snapshot["take_up_anomaly"]
+            ].copy()
+
+            total_launched_stock = current_snapshot["launched_to_date"].sum()
+            total_sold_stock = current_snapshot["sold_to_date"].sum()
+            total_remaining_stock = current_snapshot["remaining_launched_stock"].sum()
             weighted_take_up = (
                 total_sold_stock / total_launched_stock * 100
                 if total_launched_stock > 0 else 0
             )
             latest_data_month = latest_snapshot["month"].max()
 
-            st.caption(
-                f"Latest available project snapshots: {latest_data_month:%b %Y}. "
-                "Take-up is cumulative units sold divided by cumulative units launched."
-            )
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Cumulative units launched", f"{total_launched_stock:,.0f}")
-            k2.metric("Cumulative units sold", f"{total_sold_stock:,.0f}")
-            k3.metric("Weighted take-up rate", f"{weighted_take_up:.1f}%")
-            k4.metric("Remaining launched stock", f"{total_remaining_stock:,.0f}")
-
             st.divider()
-            st.subheader("Project Take-up Rate")
+            st.subheader("Estimated Months to Sell Out")
             st.caption(
-                "Ranked by cumulative sold units divided by cumulative launched units. "
-                "Projects with fewer than 10 launched units are excluded from the ranking by default."
+                "Estimated total sell-out duration = launched units divided by average monthly sales since launch. "
+                "Ranked from fastest estimated sell-out to slowest. Projects with fewer than 10 launched units are excluded."
             )
-            min_launched = st.slider(
-                "Minimum launched units for ranking",
-                min_value=1,
-                max_value=100,
-                value=10,
-                step=1,
-                key="launch_min_units",
-            )
-            ranked_projects = latest_snapshot[
-                latest_snapshot["launched_to_date"] >= min_launched
+            ranked_projects = current_snapshot[
+                (current_snapshot["launched_to_date"] >= 10)
+                & (~current_snapshot["take_up_anomaly"])
+                & (current_snapshot["average_monthly_sales_since_launch"] > 0)
             ].copy()
-
-            if not ranked_projects.empty:
-                takeup_top = ranked_projects.sort_values(
-                    "take_up_rate_pct", ascending=False
-                ).head(15)
-                fig_takeup = px.bar(
-                    takeup_top.sort_values("take_up_rate_pct"),
-                    x="take_up_rate_pct",
-                    y="project",
-                    orientation="h",
-                    hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="Top 15 projects by take-up rate",
-                    labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
-                )
-                fig_takeup.update_layout(xaxis_range=[0, 100], height=600)
-                st.plotly_chart(fig_takeup, use_container_width=True)
-
-                low_takeup = ranked_projects.sort_values(
-                    "take_up_rate_pct", ascending=True
-                ).head(15)
-                fig_low_takeup = px.bar(
-                    low_takeup.sort_values("take_up_rate_pct", ascending=False),
-                    x="take_up_rate_pct",
-                    y="project",
-                    orientation="h",
-                    hover_data=["launched_to_date", "sold_to_date", "remaining_launched_stock"],
-                    title="15 projects with the lowest take-up rates",
-                    labels={"take_up_rate_pct": "Take-up rate (%)", "project": "Project"},
-                )
-                fig_low_takeup.update_layout(xaxis_range=[0, 100], height=600)
-                st.plotly_chart(fig_low_takeup, use_container_width=True)
-            else:
-                st.info("No projects meet the minimum launched-unit threshold.")
-
-            st.divider()
-            st.subheader("Sales Velocity")
-            # Calculate rolling three-month sales on continuous monthly history.
-            velocity_data = monthly_project.copy()
-            velocity_data["month_period"] = velocity_data["month"].dt.to_period("M")
-            velocity_data = velocity_data.sort_values(launch_keys + ["month_period"])
-            velocity_data["sales_velocity_3m"] = (
-                velocity_data.groupby(launch_keys, dropna=False)["sold_in_month"]
-                .transform(lambda values: values.rolling(3, min_periods=1).mean())
+            ranked_projects["estimated_sellout_months"] = (
+                ranked_projects["launched_to_date"]
+                / ranked_projects["average_monthly_sales_since_launch"]
             )
+            velocity_top = ranked_projects.sort_values(
+                "estimated_sellout_months", ascending=True
+            ).head(10)
 
-            if selected_period == "Last 10 quarters":
-                velocity_quarters = sorted(velocity_data["month"].dt.to_period("Q").unique())[-10:]
-            elif selected_period == "Last 5 years":
-                velocity_quarters = sorted(velocity_data["month"].dt.to_period("Q").unique())[-20:]
-            else:
-                velocity_quarters = sorted(velocity_data["month"].dt.to_period("Q").unique())
-            velocity_display = velocity_data[
-                velocity_data["month"].dt.to_period("Q").isin(velocity_quarters)
-            ].copy()
-
-            project_choice_labels = latest_snapshot.apply(
-                lambda row: f"{row['project']} — {row['street']} (D{row['district']})",
-                axis=1,
-            )
-            project_label_map = dict(zip(project_choice_labels, latest_snapshot.index))
-            selected_launch_label = st.selectbox(
-                "Select a project for detailed launch analysis",
-                project_choice_labels.tolist(),
-                key="new_launch_project_selector",
-            )
-            selected_snapshot_index = project_label_map[selected_launch_label]
-            selected_launch_row = latest_snapshot.loc[selected_snapshot_index]
-            selected_launch_key = tuple(selected_launch_row[key] for key in launch_keys)
-
-            selected_velocity = velocity_display.copy()
-            for key, value in zip(launch_keys, selected_launch_key):
-                if pd.isna(value):
-                    selected_velocity = selected_velocity[selected_velocity[key].isna()]
-                else:
-                    selected_velocity = selected_velocity[selected_velocity[key] == value]
-            selected_velocity = selected_velocity.sort_values("month")
-
-            if not selected_velocity.empty:
+            if not velocity_top.empty:
                 fig_velocity = px.bar(
-                    selected_velocity,
-                    x="month",
-                    y="sold_in_month",
-                    title=f"Monthly units sold — {selected_launch_row['project']}",
-                    labels={"month": "Month", "sold_in_month": "Units sold"},
+                    velocity_top.sort_values("estimated_sellout_months", ascending=False),
+                    x="estimated_sellout_months",
+                    y="project",
+                    orientation="h",
+                    hover_data=["launched_to_date", "sold_to_date", "take_up_rate_pct", "average_monthly_sales_since_launch"],
+                    title="10 projects with the fastest estimated sell-out duration",
+                    labels={
+                        "estimated_sellout_months": "Estimated months to sell out",
+                        "project": "Project",
+                    },
                 )
+                fig_velocity.update_layout(height=600)
                 st.plotly_chart(fig_velocity, use_container_width=True)
-
-                fig_rolling = px.line(
-                    selected_velocity,
-                    x="month",
-                    y="sales_velocity_3m",
-                    markers=True,
-                    title="Three-month rolling average sales velocity",
-                    labels={"month": "Month", "sales_velocity_3m": "Average units sold per month"},
-                )
-                st.plotly_chart(fig_rolling, use_container_width=True)
+            else:
+                st.info("No eligible projects with sufficient sales history are available for the sell-out duration ranking.")
 
             st.divider()
             st.subheader("Remaining Launched Stock")
             stock_chart_data = ranked_projects.sort_values(
                 "remaining_launched_stock", ascending=False
-            ).head(15)
+            ).head(10)
             fig_stock = px.bar(
                 stock_chart_data.sort_values("remaining_launched_stock"),
                 x="remaining_launched_stock",
                 y="project",
                 orientation="h",
                 hover_data=["launched_to_date", "sold_to_date", "take_up_rate_pct"],
-                title="Top 15 projects by remaining launched stock",
+                title="Top 10 projects by remaining launched stock",
                 labels={"remaining_launched_stock": "Remaining launched units", "project": "Project"},
             )
             fig_stock.update_layout(height=600)
             st.plotly_chart(fig_stock, use_container_width=True)
-
-            st.divider()
-            st.subheader("Pricing Performance")
-            selected_price_history = selected_launch_row
-            price_history = monthly_project.copy()
-            for key, value in zip(launch_keys, selected_launch_key):
-                if pd.isna(value):
-                    price_history = price_history[price_history[key].isna()]
-                else:
-                    price_history = price_history[price_history[key] == value]
-            price_history = price_history.sort_values("month").dropna(subset=["median_psf"])
-
-            if not price_history.empty:
-                first_valid_psf = price_history.iloc[0]["median_psf"]
-                latest_valid_psf = price_history.iloc[-1]["median_psf"]
-                psf_change = (
-                    (latest_valid_psf / first_valid_psf - 1) * 100
-                    if first_valid_psf > 0 else None
-                )
-                p1, p2, p3 = st.columns(3)
-                p1.metric("Latest median PSF", format_psf(latest_valid_psf))
-                p2.metric("First recorded median PSF", format_psf(first_valid_psf))
-                p3.metric(
-                    "Change since first recorded month",
-                    f"{psf_change:+.1f}%" if psf_change is not None else "N/A",
-                )
-
-                fig_price_history = px.line(
-                    price_history,
-                    x="month",
-                    y="median_psf",
-                    markers=True,
-                    title=f"Monthly median PSF — {selected_launch_row['project']}",
-                    labels={"month": "Month", "median_psf": "Median PSF (S$)"},
-                )
-                st.plotly_chart(fig_price_history, use_container_width=True)
-            else:
-                st.info("No valid monthly median PSF observations for this project.")
 
             st.divider()
             st.subheader("Project-Level New Launch Scorecard")
@@ -1860,21 +1481,14 @@ with tab_new_launch:
                 use_container_width=True,
                 hide_index=True,
             )
-            st.download_button(
-                "Download New Launch Intelligence scorecard",
-                data=scorecard[score_columns].to_csv(index=False).encode("utf-8"),
-                file_name="new_launch_intelligence.csv",
-                mime="text/csv",
-            )
-
             with st.expander("Definitions and methodology"):
                 st.markdown(
                     """
                     - **Take-up rate:** cumulative units sold divided by cumulative units launched.
                     - **Remaining launched stock:** cumulative launched units less cumulative sold units; unlaunched units are excluded.
-                    - **Sales velocity:** monthly units sold and the rolling three-month average of monthly sales.
+                    - **Weighted take-up:** total cumulative sold units divided by total cumulative launched units across the included projects; projects with more launched units have proportionally more influence.
+                    - **Estimated months to sell out:** launched units divided by average monthly sales since launch. This is a simple extrapolation and assumes sales continue at the historical average rate.
                     - **Average monthly sales since launch:** cumulative units sold divided by the number of months from first recorded launch to the latest snapshot month.
-                    - **Pricing performance:** change in monthly median PSF between the first and latest available observations. This is not a quality-adjusted index and can be affected by unit mix.
                     - Cumulative project fields are treated as month-end snapshots and are not summed across months.
                     - Projects without a recorded month of new launches have no inferred launch date.
                     """
